@@ -15,6 +15,10 @@ You MAY:
 - Compile and use the mod for personal gameplay.
 - Include the unmodified mod in non-commercial modpacks with clear credit
   to the original author and a link to the official repository.
+- Fork the repository on GitHub solely for the purpose of submitting bug
+  fixes or improvements as pull requests back to the official repository.
+  Forks may not be distributed, released, or republished as a separate mod
+  or under a different name.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
