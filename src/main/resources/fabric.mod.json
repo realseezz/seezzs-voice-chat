@@ -1,0 +1,30 @@
+{
+	"schemaVersion": 1,
+	"id": "seezz-voice-chat",
+	"version": "${version}",
+	"name": "seezz's Voice Chat",
+	"description": "Client-side serverless P2P proximity voice chat for Minecraft Realms and multiplayer.",
+	"authors": [
+		"realseezz"
+	],
+	"license": "All-Rights-Reserved",
+	"icon": "assets/seezz-voice-chat/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"realseezz.seezzvc.client.SeezzSVoiceChatClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "seezz-voice-chat.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": "~26.4.1",
+		"java": ">=25",
+		"fabric-api": "*"
+	}
+}
