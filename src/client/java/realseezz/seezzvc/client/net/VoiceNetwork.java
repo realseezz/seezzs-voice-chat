@@ -91,6 +91,18 @@ public final class VoiceNetwork {
 		return active;
 	}
 
+	/**
+	 * True only when actually hosting or connected to at least one peer.
+	 * Prevents showing the player list while still connecting or after a timeout.
+	 */
+	public boolean isInRoom() {
+		if (!active) return false;
+		if (isHost) {
+			return statusText.startsWith("hosting");
+		}
+		return "connected".equals(statusText) || !peers.isEmpty();
+	}
+
 	public boolean isHost() {
 		return isHost;
 	}
@@ -137,7 +149,7 @@ public final class VoiceNetwork {
 		this.joinerCode = "";
 		this.publicAddr = null;
 		statusText = "stun";
-		String safeName = (roomName == null || roomName.isBlank()) ? (selfName + " Odası") : roomName.trim();
+		String safeName = (roomName == null || roomName.isBlank()) ? (selfName + "'s Room") : roomName.trim();
 		String safePass = password == null ? "" : password;
 
 		Thread t = new Thread(() -> {
@@ -226,17 +238,23 @@ public final class VoiceNetwork {
 				this.joinPassHash = safePass.isEmpty() ? new byte[0] : hashPassword(this.roomToken, safePass);
 				this.currentPasswordProtected = !safePass.isEmpty();
 				this.localLanIp = StunClient.getLocalIpv4();
-				StunClient.NatInfo nat = StunClient.discoverNatInfo(socket);
+				// Publish joiner NAT code immediately on the first STUN response instead of waiting for the 2nd check
+				StunClient.NatInfo nat = StunClient.discoverNatInfo(socket, firstAddr -> {
+					this.publicAddr = firstAddr;
+					try {
+						this.joinerCode = RoomCode.encode(firstAddr, this.localLanIp, this.roomToken);
+					} catch (Exception ignored) {
+					}
+				});
 				this.publicAddr = nat == null ? null : nat.publicAddr();
 				this.symmetricNat = nat != null && nat.symmetricNat();
 				this.privateOrCgnat = nat != null && nat.privateOrCgnat();
 				this.upnpMapped = false;
 				this.joinStartedMs = System.currentTimeMillis();
 
-				// Generate joiner's own code (using host's roomToken) for bidirectional UDP hole punching
 				if (this.publicAddr != null) {
 					this.joinerCode = RoomCode.encode(this.publicAddr, this.localLanIp, this.roomToken);
-				} else {
+				} else if (this.joinerCode.isEmpty()) {
 					InetSocketAddress lanFallback = new InetSocketAddress(InetAddress.getByAddress(localLanIp), socket.getLocalPort());
 					this.joinerCode = RoomCode.encode(lanFallback, this.localLanIp, this.roomToken);
 				}

@@ -58,6 +58,16 @@ public final class StunClient {
 	 * the external mapped address and whether the NAT is symmetric (port-varying).
 	 */
 	public static NatInfo discoverNatInfo(DatagramSocket socket) {
+		return discoverNatInfo(socket, null);
+	}
+
+	/**
+	 * Queries up to two distinct STUN servers on the active UDP socket to determine
+	 * the external mapped address and whether the NAT is symmetric (port-varying).
+	 * Invokes {@code onFirstAddress} immediately when the first server replies so
+	 * callers do not have to wait for the second server to expose a room/NAT code.
+	 */
+	public static NatInfo discoverNatInfo(DatagramSocket socket, java.util.function.Consumer<InetSocketAddress> onFirstAddress) {
 		int prevTimeout = 0;
 		try {
 			prevTimeout = socket.getSoTimeout();
@@ -101,6 +111,12 @@ public final class StunClient {
 					firstHost = server[0];
 					LOGGER.info("STUN: External address via {}:{} -> {}:{}", server[0], server[1],
 						mapped.getAddress().getHostAddress(), mapped.getPort());
+					if (onFirstAddress != null) {
+						try {
+							onFirstAddress.accept(mapped);
+						} catch (Exception ignored) {
+						}
+					}
 				} else if (!server[0].equals(firstHost)) {
 					if (mapped.getPort() != first.getPort() || !mapped.getAddress().equals(first.getAddress())) {
 						symmetric = true;

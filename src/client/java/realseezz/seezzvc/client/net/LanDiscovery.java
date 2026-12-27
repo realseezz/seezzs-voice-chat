@@ -68,7 +68,7 @@ public final class LanDiscovery {
 
 	public static void broadcastBeacon(String name, String code, boolean passwordProtected, int peerCount) {
 		if (code == null || code.isBlank()) return;
-		byte[] nameBytes = trimUtf8(name == null || name.isBlank() ? "Oda" : name, 40);
+		byte[] nameBytes = trimUtf8(name == null || name.isBlank() ? "Room" : name, 40);
 		byte[] codeBytes = trimUtf8(code, 48);
 
 		ByteBuffer bb = ByteBuffer.allocate(MAGIC.length + 1 + 1 + 1 + nameBytes.length + 1 + codeBytes.length);

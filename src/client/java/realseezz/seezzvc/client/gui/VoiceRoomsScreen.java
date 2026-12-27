@@ -51,6 +51,9 @@ public final class VoiceRoomsScreen extends Screen {
 
 	private int page = 0;
 	private Set<UUID> lastPeerIds = Set.of();
+	private boolean lastInRoom = false;
+	private boolean lastHostActive = false;
+	private boolean lastHasJoinerCode = false;
 	private final List<PeerRow> peerRows = new ArrayList<>();
 
 	private record PeerRow(PeerState peer, int indicatorX, int indicatorY, int nameX, int nameY) {}
@@ -182,9 +185,9 @@ public final class VoiceRoomsScreen extends Screen {
 			int shown = Math.min(lanHosts.size(), 2);
 			for (int i = 0; i < shown; i++) {
 				LanDiscovery.DiscoveredHost h = lanHosts.get(i);
-				String lock = h.passwordProtected ? " [Şifreli]" : "";
-				String label = "[Aynı Ağ] " + h.name + lock + " (" + h.peerCount + " kişi)";
-				addRenderableWidget(Button.builder(Component.literal(label), b -> {
+				String lock = h.passwordProtected ? " " + Component.translatable("seezzvc.lan.locked").getString() : "";
+				Component label = Component.translatable("seezzvc.lan.entry", h.name, lock, h.peerCount);
+				addRenderableWidget(Button.builder(label, b -> {
 					roomCodeBox.setValue(h.code);
 					if (!h.passwordProtected || !passwordBox.getValue().isEmpty()) {
 						network.joinRoomAsync(h.code, passwordBox.getValue());
@@ -212,8 +215,11 @@ public final class VoiceRoomsScreen extends Screen {
 			currentIds.add(p.uuid);
 		}
 		lastPeerIds = currentIds;
+		lastInRoom = network.isInRoom();
+		lastHostActive = network.isHost() && network.isActive();
+		lastHasJoinerCode = !network.isHost() && network.hasJoinerCode();
 
-		if (network.isActive()) {
+		if (lastInRoom) {
 			selfRowY = y;
 			y += 14;
 		} else {
@@ -226,7 +232,7 @@ public final class VoiceRoomsScreen extends Screen {
 
 		if (peers.isEmpty()) {
 			Button noPeers = Button.builder(
-				Component.translatable(network.isActive() ? "seezzvc.players.waiting" : "seezzvc.players.not_in_room"),
+				Component.translatable(lastInRoom ? "seezzvc.players.waiting" : "seezzvc.players.not_in_room"),
 				b -> {}
 			).bounds(colL, y, fullW, 18).build();
 			noPeers.active = false;
@@ -292,21 +298,29 @@ public final class VoiceRoomsScreen extends Screen {
 		String savedName = roomNameBox != null ? roomNameBox.getValue() : "";
 		String savedPass = passwordBox != null ? passwordBox.getValue() : "";
 		String savedCode = roomCodeBox != null ? roomCodeBox.getValue() : "";
+		String savedPunch = peerPunchBox != null ? peerPunchBox.getValue() : "";
 		this.clearWidgets();
 		this.init();
 		if (roomNameBox != null && !savedName.isEmpty()) roomNameBox.setValue(savedName);
 		if (passwordBox != null && !savedPass.isEmpty()) passwordBox.setValue(savedPass);
 		if (roomCodeBox != null && !savedCode.isEmpty() && !network.isHost()) roomCodeBox.setValue(savedCode);
+		if (peerPunchBox != null && !savedPunch.isEmpty()) peerPunchBox.setValue(savedPunch);
 	}
 
 	@Override
 	public void extractRenderState(GuiGraphicsExtractor graphics) {
-		// Automatically refresh the player list if someone joins or leaves while open
+		// Automatically refresh when peers, room membership, host state, or joiner NAT code changes
 		Set<UUID> currentIds = new HashSet<>();
 		for (PeerState p : network.getPeers()) {
 			currentIds.add(p.uuid);
 		}
-		if (!currentIds.equals(lastPeerIds)) {
+		boolean nowInRoom = network.isInRoom();
+		boolean nowHostActive = network.isHost() && network.isActive();
+		boolean nowHasJoinerCode = !network.isHost() && network.hasJoinerCode();
+		if (!currentIds.equals(lastPeerIds)
+			|| nowInRoom != lastInRoom
+			|| nowHostActive != lastHostActive
+			|| nowHasJoinerCode != lastHasJoinerCode) {
 			rebuild();
 		}
 
@@ -334,24 +348,24 @@ public final class VoiceRoomsScreen extends Screen {
 
 		graphics.text(this.font, Component.translatable("seezzvc.hosts.header"), colL, lanHeaderY, 0xFFD1D5DB, true);
 
-		int totalCount = network.isActive() ? network.getPeerCount() + 1 : 0;
+		int totalCount = nowInRoom ? network.getPeerCount() + 1 : 0;
 		graphics.text(
 			this.font,
 			Component.translatable("seezzvc.players.header", totalCount),
 			colL, playersHeaderY, 0xFFD1D5DB, true
 		);
 
-		// Self row (when inside a room)
-		if (selfRowY >= 0 && network.isActive()) {
+		// Self row (only when actually hosting or connected)
+		if (selfRowY >= 0 && nowInRoom) {
 			int dotColor = audio.isSelfSpeaking() ? 0xFF22C55E : 0xFF6B7280;
 			graphics.fill(colL + 2, selfRowY + 2, colL + 8, selfRowY + 8, dotColor);
 			String selfName = (this.minecraft != null && this.minecraft.player != null)
 				? this.minecraft.player.getName().getString()
-				: "Sen";
+				: Component.translatable("seezzvc.players.you_fallback").getString();
 			String role = network.isHost() ? " [Host]" : "";
 			graphics.text(
 				this.font,
-				Component.literal(selfName + " (Sen)" + role),
+				Component.translatable("seezzvc.players.self_row", selfName, role),
 				colL + 12, selfRowY + 1, 0xFFE5E7EB, true
 			);
 		}

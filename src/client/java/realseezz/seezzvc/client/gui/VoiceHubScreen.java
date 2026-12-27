@@ -33,24 +33,31 @@ public final class VoiceHubScreen extends Screen {
 		int btnW = 200;
 		int btnH = 24;
 
-		statusY = cy - 38;
+		statusY = cy - 48;
 
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.hub.rooms"), b -> {
 			if (this.minecraft != null) {
 				this.minecraft.gui.setScreen(new VoiceRoomsScreen(this, network, audio));
 			}
-		}).bounds(cx - btnW / 2, cy - 18, btnW, btnH)
+		}).bounds(cx - btnW / 2, cy - 30, btnW, btnH)
 			.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.hub_rooms"))).build());
 
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.hub.settings"), b -> {
 			if (this.minecraft != null) {
 				this.minecraft.gui.setScreen(new VoiceSettingsScreen(this, network, audio));
 			}
-		}).bounds(cx - btnW / 2, cy + 12, btnW, btnH)
+		}).bounds(cx - btnW / 2, cy, btnW, btnH)
 			.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.hub_settings"))).build());
 
+		addRenderableWidget(Button.builder(Component.translatable("seezzvc.hub.help"), b -> {
+			if (this.minecraft != null) {
+				this.minecraft.gui.setScreen(new VoiceHelpScreen(this));
+			}
+		}).bounds(cx - btnW / 2, cy + 30, btnW, btnH)
+			.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.hub_help"))).build());
+
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.close"), b -> onClose())
-			.bounds(cx - 70, cy + 48, 140, 20).build());
+			.bounds(cx - 70, cy + 62, 140, 20).build());
 	}
 
 	@Override
@@ -58,8 +65,8 @@ public final class VoiceHubScreen extends Screen {
 		int cx = this.width / 2;
 		int cy = this.height / 2;
 
-		graphics.fill(cx - 125, cy - 68, cx + 125, cy + 78, 0x900B0F14);
-		graphics.centeredText(this.font, this.title, cx, cy - 56, 0xFFFFFFFF);
+		graphics.fill(cx - 125, cy - 78, cx + 125, cy + 92, 0x900B0F14);
+		graphics.centeredText(this.font, this.title, cx, cy - 66, 0xFFFFFFFF);
 
 		String st = network.getStatusText();
 		int statusColor = statusColor(st);
