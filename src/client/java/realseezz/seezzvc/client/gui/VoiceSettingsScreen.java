@@ -6,6 +6,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
@@ -42,6 +43,9 @@ public final class VoiceSettingsScreen extends Screen {
 
 	private int meterY = 0;
 	private int keybindHeaderY = 0;
+	private int netHeaderY = 0;
+	private EditBox portBox;
+	private EditBox stunBox;
 
 	public VoiceSettingsScreen(Screen parent, VoiceNetwork network, VoiceAudioEngine audio) {
 		super(Component.translatable("seezzvc.settings.title"));
@@ -68,11 +72,11 @@ public final class VoiceSettingsScreen extends Screen {
 		int colR = cx + 4;
 		int fullW = 380;
 		int halfW = 186;
-		int y = 32;
+		int y = 24;
 
 		// Input & Output devices (left-click next, right-click previous)
 		addRenderableWidget(new StepButton(
-			colL, y, halfW, 20,
+			colL, y, halfW, 18,
 			deviceLabel("seezzvc.device.mic", inputDevices.get(inputIdx)),
 			(btn, delta) -> {
 				inputIdx = Math.floorMod(inputIdx + delta, inputDevices.size());
@@ -85,7 +89,7 @@ public final class VoiceSettingsScreen extends Screen {
 		));
 
 		addRenderableWidget(new StepButton(
-			colR, y, halfW, 20,
+			colR, y, halfW, 18,
 			deviceLabel("seezzvc.device.spk", outputDevices.get(outputIdx)),
 			(btn, delta) -> {
 				outputIdx = Math.floorMod(outputIdx + delta, outputDevices.size());
@@ -97,11 +101,11 @@ public final class VoiceSettingsScreen extends Screen {
 			Tooltip.create(Component.translatable("seezzvc.tip.spk_device"))
 		));
 
-		y += 26;
+		y += 21;
 
 		// Input Gain & Output Volume
 		FloatSlider inSlider = new FloatSlider(
-			colL, y, halfW, 20, cfg.inputGain / 2.5,
+			colL, y, halfW, 18, cfg.inputGain / 2.5,
 			v -> Component.translatable("seezzvc.gain.in", Math.round(v * 250.0)),
 			v -> cfg.inputGain = (float) (v * 2.5)
 		);
@@ -109,27 +113,27 @@ public final class VoiceSettingsScreen extends Screen {
 		addRenderableWidget(inSlider);
 
 		FloatSlider outSlider = new FloatSlider(
-			colR, y, halfW, 20, cfg.outputVolume / 2.0,
+			colR, y, halfW, 18, cfg.outputVolume / 2.0,
 			v -> Component.translatable("seezzvc.gain.out", Math.round(v * 200.0)),
 			v -> cfg.outputVolume = (float) (v * 2.0)
 		);
 		outSlider.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.output_volume")));
 		addRenderableWidget(outSlider);
 
-		y += 26;
+		y += 21;
 
 		// Noise Gate slider + live meter bar
 		FloatSlider gateSlider = new FloatSlider(
-			colL, y, fullW, 20, (cfg.noiseGateThreshold - 0.002) / 0.148,
+			colL, y, fullW, 18, (cfg.noiseGateThreshold - 0.002) / 0.148,
 			v -> Component.translatable("seezzvc.gate", Math.round((0.002 + v * 0.148) * 1000.0)),
 			v -> cfg.noiseGateThreshold = (float) (0.002 + v * 0.148)
 		);
 		gateSlider.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.noise_gate")));
 		addRenderableWidget(gateSlider);
 
-		y += 23;
+		y += 20;
 		meterY = y;
-		y += 12;
+		y += 9;
 
 		// Mode / 3D Spatial Audio / Mute
 		int thirdW = 124;
@@ -137,36 +141,77 @@ public final class VoiceSettingsScreen extends Screen {
 			cfg.pushToTalk = !cfg.pushToTalk;
 			b.setMessage(modeLabel(cfg.pushToTalk));
 			VoiceConfig.save();
-		}).bounds(colL, y, thirdW, 20).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.mode"))).build());
+		}).bounds(colL, y, thirdW, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.mode"))).build());
 
 		addRenderableWidget(Button.builder(boolLabel("seezzvc.spatial", cfg.spatialAudio), b -> {
 			cfg.spatialAudio = !cfg.spatialAudio;
 			b.setMessage(boolLabel("seezzvc.spatial", cfg.spatialAudio));
 			VoiceConfig.save();
-		}).bounds(colL + 128, y, thirdW, 20).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.spatial"))).build());
+		}).bounds(colL + 128, y, thirdW, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.spatial"))).build());
 
 		addRenderableWidget(Button.builder(boolLabel("seezzvc.mute", cfg.muted), b -> {
 			cfg.muted = !cfg.muted;
 			b.setMessage(boolLabel("seezzvc.mute", cfg.muted));
 			VoiceConfig.save();
-		}).bounds(colL + 256, y, thirdW, 20).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.mute"))).build());
+		}).bounds(colL + 256, y, thirdW, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.mute"))).build());
 
-		y += 28;
+		y += 22;
 		keybindHeaderY = y;
-		y += 12;
+		y += 11;
 
 		// Keybind buttons (2x2 grid)
 		keybindEntries.clear();
 		addKeybindButton(colL, y, halfW, "seezzvc.bind.ptt", SeezzSVoiceChatClient.getPttKey());
 		addKeybindButton(colR, y, halfW, "seezzvc.bind.mute", SeezzSVoiceChatClient.getMuteKey());
-		y += 24;
+		y += 20;
 		addKeybindButton(colL, y, halfW, "seezzvc.bind.deafen", SeezzSVoiceChatClient.getDeafenKey());
 		addKeybindButton(colR, y, halfW, "seezzvc.bind.settings", SeezzSVoiceChatClient.getSettingsKey());
 		refreshKeybindLabels();
 
+		y += 22;
+		netHeaderY = y;
+		y += 11;
+
+		// Network settings (Port, UPnP, VPN/virtual adapters, custom STUN, firewall helper)
+		portBox = new EditBox(this.font, colL, y, 76, 18, Component.translatable("seezzvc.net.port"));
+		portBox.setMaxLength(5);
+		portBox.setValue(String.valueOf(cfg.listenPort));
+		portBox.setHint(Component.literal("24455"));
+		portBox.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.net_port")));
+		addRenderableWidget(portBox);
+
+		addRenderableWidget(Button.builder(boolLabel("seezzvc.net.upnp", cfg.useUpnp), b -> {
+			cfg.useUpnp = !cfg.useUpnp;
+			b.setMessage(boolLabel("seezzvc.net.upnp", cfg.useUpnp));
+			VoiceConfig.save();
+		}).bounds(colL + 80, y, 132, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.net_upnp"))).build());
+
+		addRenderableWidget(Button.builder(boolLabel("seezzvc.net.vpn", cfg.includeVpnInterfaces), b -> {
+			cfg.includeVpnInterfaces = !cfg.includeVpnInterfaces;
+			b.setMessage(boolLabel("seezzvc.net.vpn", cfg.includeVpnInterfaces));
+			VoiceConfig.save();
+		}).bounds(colL + 216, y, fullW - 216, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.net_vpn"))).build());
+
+		y += 20;
+
+		stunBox = new EditBox(this.font, colL, y, 240, 18, Component.translatable("seezzvc.net.stun"));
+		stunBox.setMaxLength(64);
+		stunBox.setValue(cfg.customStunServer);
+		stunBox.setHint(Component.translatable("seezzvc.net.stun.hint"));
+		stunBox.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.net_stun")));
+		addRenderableWidget(stunBox);
+
+		addRenderableWidget(Button.builder(Component.translatable("seezzvc.net.firewall"), b -> {
+			int port = parsePort(portBox.getValue(), cfg.listenPort);
+			String cmd = "New-NetFirewallRule -DisplayName \"seezz-voice-chat UDP " + port
+				+ "\" -Direction Inbound -Protocol UDP -LocalPort " + port + " -Action Allow";
+			Minecraft.getInstance().keyboardHandler.setClipboard(cmd);
+		}).bounds(colL + 244, y, fullW - 244, 18)
+			.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.net_firewall"))).build());
+
 		// Back / Save & Close
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.done"), b -> onClose())
-			.bounds(cx - 90, this.height - 26, 180, 20).build());
+			.bounds(cx - 90, this.height - 24, 180, 18).build());
 	}
 
 	private void addKeybindButton(int x, int y, int w, String labelKey, KeyMapping mapping) {
@@ -237,10 +282,11 @@ public final class VoiceSettingsScreen extends Screen {
 		int colL = cx - 190;
 		int fullW = 380;
 
-		graphics.fill(colL - 10, 8, colL + fullW + 10, this.height - 6, 0x800B0F14);
-		graphics.centeredText(this.font, this.title, cx, 14, 0xFFFFFFFF);
+		graphics.fill(colL - 10, 4, colL + fullW + 10, this.height - 4, 0x800B0F14);
+		graphics.centeredText(this.font, this.title, cx, 10, 0xFFFFFFFF);
 
 		graphics.text(this.font, Component.translatable("seezzvc.bind.header"), colL, keybindHeaderY, 0xFFD1D5DB, true);
+		graphics.text(this.font, Component.translatable("seezzvc.net.header"), colL, netHeaderY, 0xFFD1D5DB, true);
 
 		// Live microphone input level meter with noise gate marker
 		graphics.fill(colL, meterY, colL + fullW, meterY + 6, 0xFF1F2937);
@@ -260,9 +306,25 @@ public final class VoiceSettingsScreen extends Screen {
 	@Override
 	public void onClose() {
 		cancelAwaiting();
+		VoiceConfig cfg = VoiceConfig.get();
+		if (portBox != null) {
+			cfg.listenPort = parsePort(portBox.getValue(), cfg.listenPort);
+		}
+		if (stunBox != null) {
+			cfg.customStunServer = stunBox.getValue().trim();
+		}
 		VoiceConfig.save();
 		if (this.minecraft != null) {
 			this.minecraft.gui.setScreen(parent);
+		}
+	}
+
+	private static int parsePort(String raw, int fallback) {
+		try {
+			int p = Integer.parseInt(raw.trim());
+			return (p > 0 && p <= 65535) ? p : fallback;
+		} catch (Exception e) {
+			return fallback;
 		}
 	}
 

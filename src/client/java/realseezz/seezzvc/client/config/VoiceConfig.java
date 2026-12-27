@@ -30,9 +30,14 @@ public final class VoiceConfig {
 	public float noiseGateThreshold = 0.015f;
 	public String roomCode = "";
 	public String roomName = "";
+	public String lastJoinedRoomCode = "";
 	public boolean muted = false;
 	public boolean deafened = false;
 	public int listenPort = DEFAULT_PORT;
+	public boolean useUpnp = true;
+	public boolean includeVpnInterfaces = false;
+	public String customStunServer = "";
+	public Set<String> savedPeerCodes = new HashSet<>();
 	public Map<String, Float> peerVolumes = new HashMap<>();
 	public Set<String> mutedPeers = new HashSet<>();
 
@@ -87,12 +92,27 @@ public final class VoiceConfig {
 		if (outputDevice == null) outputDevice = "";
 		if (roomCode == null) roomCode = "";
 		if (roomName == null) roomName = "";
+		if (lastJoinedRoomCode == null) lastJoinedRoomCode = "";
+		if (customStunServer == null) customStunServer = "";
+		if (savedPeerCodes == null) savedPeerCodes = new HashSet<>();
 		if (peerVolumes == null) peerVolumes = new HashMap<>();
 		if (mutedPeers == null) mutedPeers = new HashSet<>();
 		inputGain = clamp(inputGain, 0.0f, 2.5f);
 		outputVolume = clamp(outputVolume, 0.0f, 2.0f);
 		noiseGateThreshold = clamp(noiseGateThreshold, 0.002f, 0.15f);
 		if (listenPort <= 0 || listenPort > 65535) listenPort = DEFAULT_PORT;
+	}
+
+	public void addSavedPeerCode(String code) {
+		if (code == null || code.isBlank()) return;
+		if (savedPeerCodes == null) savedPeerCodes = new HashSet<>();
+		savedPeerCodes.add(code.trim().toUpperCase());
+	}
+
+	public void clearSavedPeerCodes() {
+		if (savedPeerCodes != null) {
+			savedPeerCodes.clear();
+		}
 	}
 
 	public float getPeerVolume(String key) {

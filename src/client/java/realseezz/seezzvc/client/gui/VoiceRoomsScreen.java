@@ -38,6 +38,11 @@ public final class VoiceRoomsScreen extends Screen {
 	private EditBox roomNameBox;
 	private EditBox passwordBox;
 	private EditBox roomCodeBox;
+	private EditBox peerPunchBox;
+
+	private String feedbackText = "";
+	private int feedbackColor = 0xFF4ADE80;
+	private long feedbackUntilMs = 0L;
 
 	private int statusY = 0;
 	private int lanHeaderY = 0;
@@ -89,11 +94,15 @@ public final class VoiceRoomsScreen extends Screen {
 		roomCodeBox = new EditBox(this.font, colL, y, 200, 18, Component.translatable("seezzvc.room.code"));
 		roomCodeBox.setMaxLength(48);
 		roomCodeBox.setHint(Component.translatable("seezzvc.room.hint"));
-		roomCodeBox.setValue(!network.getRoomCode().isEmpty() ? network.getRoomCode() : cfg.roomCode);
+		String initialCode = !network.getRoomCode().isEmpty()
+			? network.getRoomCode()
+			: (!cfg.lastJoinedRoomCode.isEmpty() ? cfg.lastJoinedRoomCode : cfg.roomCode);
+		roomCodeBox.setValue(initialCode);
 		roomCodeBox.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.room_code")));
 		addRenderableWidget(roomCodeBox);
 
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.room.host"), b -> {
+			roomCodeBox.setValue("");
 			network.hostRoomAsync(roomNameBox.getValue(), passwordBox.getValue());
 		}).bounds(colL + 204, y, 86, 18).tooltip(Tooltip.create(Component.translatable("seezzvc.tip.host"))).build());
 
@@ -105,6 +114,9 @@ public final class VoiceRoomsScreen extends Screen {
 
 		// Row 3: Copy / Leave / Refresh
 		addRenderableWidget(Button.builder(Component.translatable("seezzvc.room.copy"), b -> {
+			if ("stun".equals(network.getStatusText())) {
+				return;
+			}
 			String code = !network.getRoomCode().isEmpty() ? network.getRoomCode() : roomCodeBox.getValue();
 			if (!code.isEmpty()) {
 				Minecraft.getInstance().keyboardHandler.setClipboard(code);
@@ -122,6 +134,38 @@ public final class VoiceRoomsScreen extends Screen {
 		y += 21;
 		statusY = y;
 		y += 12;
+
+		// Optional NAT hole-punch row (compact, only when active or host/joining)
+		peerPunchBox = null;
+		if (network.isHost() && network.isActive()) {
+			peerPunchBox = new EditBox(this.font, colL, y, 260, 18, Component.translatable("seezzvc.punch.hint"));
+			peerPunchBox.setMaxLength(48);
+			peerPunchBox.setHint(Component.translatable("seezzvc.punch.hint"));
+			peerPunchBox.setTooltip(Tooltip.create(Component.translatable("seezzvc.tip.punch_input")));
+			addRenderableWidget(peerPunchBox);
+
+			addRenderableWidget(Button.builder(Component.translatable("seezzvc.punch.btn"), b -> {
+				String code = peerPunchBox.getValue().trim();
+				if (network.punchPeerCode(code)) {
+					peerPunchBox.setValue("");
+					showFeedback(Component.translatable("seezzvc.punch.ok").getString(), 0xFF4ADE80);
+				} else {
+					showFeedback(Component.translatable("seezzvc.punch.invalid").getString(), 0xFFF87171);
+				}
+			}).bounds(colL + 264, y, fullW - 264, 18)
+				.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.punch_btn"))).build());
+			y += 21;
+		} else if (!network.isHost() && network.hasJoinerCode()) {
+			addRenderableWidget(Button.builder(Component.translatable("seezzvc.punch.copy_self"), b -> {
+				String jc = network.getJoinerCode();
+				if (!jc.isEmpty()) {
+					Minecraft.getInstance().keyboardHandler.setClipboard(jc);
+					showFeedback(Component.translatable("seezzvc.punch.copied").getString(), 0xFF4ADE80);
+				}
+			}).bounds(colL, y, fullW, 18)
+				.tooltip(Tooltip.create(Component.translatable("seezzvc.tip.punch_copy_self"))).build());
+			y += 21;
+		}
 
 		// Row 4: Same-LAN rooms list
 		lanHeaderY = y;
@@ -280,8 +324,13 @@ public final class VoiceRoomsScreen extends Screen {
 		graphics.centeredText(this.font, this.title, cx, 8, 0xFFFFFFFF);
 
 		String st = network.getStatusText();
-		Component status = Component.translatable("seezzvc.status." + st, network.getPeerCount());
-		graphics.text(this.font, status, colL, statusY, VoiceHubScreen.statusColor(st), true);
+		Component status = (System.currentTimeMillis() < feedbackUntilMs && !feedbackText.isEmpty())
+			? Component.literal(feedbackText)
+			: Component.translatable("seezzvc.status." + st, network.getPeerCount());
+		int sColor = (System.currentTimeMillis() < feedbackUntilMs && !feedbackText.isEmpty())
+			? feedbackColor
+			: VoiceHubScreen.statusColor(st);
+		graphics.text(this.font, status, colL, statusY, sColor, true);
 
 		graphics.text(this.font, Component.translatable("seezzvc.hosts.header"), colL, lanHeaderY, 0xFFD1D5DB, true);
 
@@ -343,6 +392,12 @@ public final class VoiceRoomsScreen extends Screen {
 	@Override
 	public boolean isPauseScreen() {
 		return false;
+	}
+
+	private void showFeedback(String msg, int color) {
+		this.feedbackText = msg;
+		this.feedbackColor = color;
+		this.feedbackUntilMs = System.currentTimeMillis() + 4000L;
 	}
 
 	private Component peerMuteLabel(boolean muted) {

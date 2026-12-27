@@ -2,6 +2,7 @@ package realseezz.seezzvc.client.net;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import realseezz.seezzvc.client.config.VoiceConfig;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -69,8 +70,30 @@ public final class StunClient {
 			String firstHost = null;
 			boolean symmetric = false;
 
-			for (String[] server : STUN_SERVERS) {
-				InetSocketAddress mapped = queryServer(socket, server[0], Integer.parseInt(server[1]));
+			java.util.List<String[]> servers = new java.util.ArrayList<>();
+			String custom = VoiceConfig.get().customStunServer;
+			if (custom != null && !custom.isBlank()) {
+				String trimmed = custom.trim();
+				int colon = trimmed.lastIndexOf(':');
+				if (colon > 0 && colon < trimmed.length() - 1) {
+					servers.add(new String[]{trimmed.substring(0, colon).trim(), trimmed.substring(colon + 1).trim()});
+				} else {
+					servers.add(new String[]{trimmed, "3478"});
+				}
+			}
+			for (String[] s : STUN_SERVERS) {
+				servers.add(s);
+			}
+
+			for (String[] server : servers) {
+				int port;
+				try {
+					port = Integer.parseInt(server[1]);
+				} catch (NumberFormatException nfe) {
+					LOGGER.warn("STUN: Invalid port for server {}:{}", server[0], server[1]);
+					continue;
+				}
+				InetSocketAddress mapped = queryServer(socket, server[0], port);
 				if (mapped == null) continue;
 
 				if (first == null) {
@@ -227,11 +250,14 @@ public final class StunClient {
 	}
 
 	/**
-	 * Finds the best local private IPv4 address for same-LAN direct connections,
-	 * preferring physical adapters over virtual/VPN interfaces.
+	 * Finds the best local private IPv4 address for same-LAN direct connections.
+	 * When {@code includeVpnInterfaces} is enabled in config, virtual/VPN adapters
+	 * (Tailscale, Radmin, ZeroTier, WireGuard, etc.) are preferred for virtual LAN play.
 	 */
 	public static byte[] getLocalIpv4() {
-		byte[] fallback = null;
+		boolean includeVpn = VoiceConfig.get().includeVpnInterfaces;
+		byte[] physical = null;
+		byte[] virtual = null;
 		try {
 			Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
 			while (ifaces.hasMoreElements()) {
@@ -247,18 +273,27 @@ public final class StunClient {
 				Enumeration<InetAddress> addrs = iface.getInetAddresses();
 				while (addrs.hasMoreElements()) {
 					InetAddress addr = addrs.nextElement();
-					if (addr instanceof Inet4Address ipv4 && ipv4.isSiteLocalAddress()) {
-						if (!virtualOrVpn) {
-							return ipv4.getAddress();
-						}
-						if (fallback == null) {
-							fallback = ipv4.getAddress();
+					if (addr instanceof Inet4Address ipv4 && (ipv4.isSiteLocalAddress() || (includeVpn && isCgnatRange(ipv4)))) {
+						if (!virtualOrVpn && physical == null) {
+							physical = ipv4.getAddress();
+						} else if (virtualOrVpn && virtual == null) {
+							virtual = ipv4.getAddress();
 						}
 					}
 				}
 			}
 		} catch (Exception ignored) {
 		}
-		return fallback != null ? fallback : new byte[]{127, 0, 0, 1};
+		if (includeVpn && virtual != null) return virtual;
+		if (physical != null) return physical;
+		if (virtual != null) return virtual;
+		return new byte[]{127, 0, 0, 1};
+	}
+
+	private static boolean isCgnatRange(Inet4Address addr) {
+		byte[] b = addr.getAddress();
+		int a = b[0] & 0xFF;
+		int c = b[1] & 0xFF;
+		return a == 100 && c >= 64 && c <= 127;
 	}
 }

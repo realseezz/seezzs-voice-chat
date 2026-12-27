@@ -59,6 +59,7 @@ public final class VoiceNetwork {
 	private volatile boolean isHost = false;
 	private volatile short roomToken = 0;
 	private volatile String currentRoomCode = "";
+	private volatile String joinerCode = "";
 	private volatile String currentRoomName = "";
 	private volatile boolean currentPasswordProtected = false;
 	private volatile byte[] expectedPassHash = new byte[0];
@@ -98,6 +99,14 @@ public final class VoiceNetwork {
 		return currentRoomCode;
 	}
 
+	public String getJoinerCode() {
+		return joinerCode;
+	}
+
+	public boolean hasJoinerCode() {
+		return joinerCode != null && !joinerCode.isEmpty();
+	}
+
 	public String getRoomName() {
 		return currentRoomName;
 	}
@@ -124,6 +133,9 @@ public final class VoiceNetwork {
 
 	public void hostRoomAsync(String roomName, String password) {
 		disconnect();
+		this.currentRoomCode = "";
+		this.joinerCode = "";
+		this.publicAddr = null;
 		statusText = "stun";
 		String safeName = (roomName == null || roomName.isBlank()) ? (selfName + " Odası") : roomName.trim();
 		String safePass = password == null ? "" : password;
@@ -142,10 +154,17 @@ public final class VoiceNetwork {
 				String localIpStr = InetAddress.getByAddress(localLanIp).getHostAddress();
 				int localPort = socket.getLocalPort();
 
-				// Attempt automatic UPnP UDP port forwarding so remote peers can reach us behind standard NAT
-				this.upnpMapping = UpnpMapper.mapUdpPort(localPort, localIpStr);
-				this.upnpMapped = this.upnpMapping != null;
-				this.upnpLastRenewMs = this.upnpMapped ? System.currentTimeMillis() : 0L;
+				// Attempt automatic UPnP UDP port forwarding if enabled in config
+				if (VoiceConfig.get().useUpnp) {
+					this.upnpMapping = UpnpMapper.mapUdpPort(localPort, localIpStr);
+					this.upnpMapped = this.upnpMapping != null;
+					this.upnpLastRenewMs = this.upnpMapped ? System.currentTimeMillis() : 0L;
+				} else {
+					this.upnpMapping = null;
+					this.upnpMapped = false;
+					this.upnpLastRenewMs = 0L;
+					LOGGER.info("UPnP: Disabled by user configuration.");
+				}
 
 				StunClient.NatInfo nat = StunClient.discoverNatInfo(socket);
 				this.symmetricNat = nat != null && nat.symmetricNat();
@@ -214,11 +233,20 @@ public final class VoiceNetwork {
 				this.upnpMapped = false;
 				this.joinStartedMs = System.currentTimeMillis();
 
-				LOGGER.info("Joining voice room {} -> target public {} / lan {} (self symmetric={} cgnat={})",
+				// Generate joiner's own code (using host's roomToken) for bidirectional UDP hole punching
+				if (this.publicAddr != null) {
+					this.joinerCode = RoomCode.encode(this.publicAddr, this.localLanIp, this.roomToken);
+				} else {
+					InetSocketAddress lanFallback = new InetSocketAddress(InetAddress.getByAddress(localLanIp), socket.getLocalPort());
+					this.joinerCode = RoomCode.encode(lanFallback, this.localLanIp, this.roomToken);
+				}
+
+				LOGGER.info("Joining voice room {} -> target public {} / lan {} (self symmetric={} cgnat={} joinerCode={})",
 					this.currentRoomCode, decoded.publicAddr(), decoded.lanAddr(),
-					this.symmetricNat, this.privateOrCgnat);
+					this.symmetricNat, this.privateOrCgnat, this.joinerCode);
 
 				VoiceConfig.get().roomCode = this.currentRoomCode;
+				VoiceConfig.get().lastJoinedRoomCode = this.currentRoomCode;
 				VoiceConfig.save();
 				startLoops();
 
@@ -245,6 +273,51 @@ public final class VoiceNetwork {
 		}, "SeezzVC-JoinInit");
 		t.setDaemon(true);
 		t.start();
+	}
+
+	/**
+	 * Host-side bidirectional UDP hole punch: sends welcome probes directly to a
+	 * joiner's code so the host's NAT opens an outbound path for the joiner.
+	 * The code is persisted so returning friends auto-punch without re-entering it.
+	 */
+	public boolean punchPeerCode(String peerCode) {
+		if (!active || !isHost) return false;
+		RoomCode.Decoded decoded = RoomCode.decode(peerCode);
+		if (decoded == null) {
+			LOGGER.warn("Invalid peer hole-punch code: {}", peerCode);
+			return false;
+		}
+		if (decoded.token() != this.roomToken) {
+			LOGGER.warn("Peer code token mismatch (expected {}, got {}). Ask joiner to copy code while joining this room.",
+				this.roomToken, decoded.token());
+			return false;
+		}
+		String normalized = peerCode.trim().toUpperCase();
+		VoiceConfig.get().addSavedPeerCode(normalized);
+		VoiceConfig.save();
+
+		LOGGER.info("Punching NAT hole for peer {} -> public {} / lan {}",
+			normalized, decoded.publicAddr(), decoded.lanAddr());
+
+		Thread punch = new Thread(() -> {
+			byte[] welcome = buildWelcomePacket();
+			for (int i = 0; i < 3 && active && isHost; i++) {
+				sendRaw(welcome, decoded.publicAddr());
+				if (!decoded.lanAddr().equals(decoded.publicAddr())) {
+					sendRaw(welcome, decoded.lanAddr());
+				}
+				if (i < 2) {
+					try {
+						Thread.sleep(300L);
+					} catch (InterruptedException ignored) {
+						break;
+					}
+				}
+			}
+		}, "SeezzVC-NatPunch");
+		punch.setDaemon(true);
+		punch.start();
+		return true;
 	}
 
 	private void openSocket() throws SocketException {
@@ -290,6 +363,9 @@ public final class VoiceNetwork {
 		}
 		active = false;
 		isHost = false;
+		this.currentRoomCode = "";
+		this.joinerCode = "";
+		this.publicAddr = null;
 		peers.clear();
 		if (scheduler != null) {
 			scheduler.shutdownNow();
@@ -350,6 +426,28 @@ public final class VoiceNetwork {
 			LanDiscovery.broadcastBeacon(currentRoomName, currentRoomCode, currentPasswordProtected, peers.size() + 1);
 			if (peers.size() >= 2) {
 				broadcastPeerList();
+			}
+			// Auto-punch saved peer codes so returning friends reconnect without re-entering codes
+			java.util.Set<String> saved = VoiceConfig.get().savedPeerCodes;
+			if (saved != null && !saved.isEmpty()) {
+				byte[] kaPkt = buildWelcomePacket();
+				for (String savedCode : saved) {
+					RoomCode.Decoded decoded = RoomCode.decode(savedCode);
+					if (decoded == null || decoded.token() != this.roomToken) continue;
+					boolean alreadyConnected = false;
+					for (PeerState p : peers.values()) {
+						if (decoded.publicAddr().equals(p.address) || decoded.lanAddr().equals(p.address)) {
+							alreadyConnected = true;
+							break;
+						}
+					}
+					if (!alreadyConnected) {
+						sendRaw(kaPkt, decoded.publicAddr());
+						if (!decoded.lanAddr().equals(decoded.publicAddr())) {
+							sendRaw(kaPkt, decoded.lanAddr());
+						}
+					}
+				}
 			}
 			// Periodically renew UPnP lease before it expires during long sessions
 			UpnpMapper.Mapping existing = this.upnpMapping;
