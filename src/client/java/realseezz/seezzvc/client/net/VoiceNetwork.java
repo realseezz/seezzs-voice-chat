@@ -43,6 +43,9 @@ public final class VoiceNetwork {
 	private static final byte PKT_REJECT = 0x07;
 
 	private static final long PEER_TIMEOUT_MS = 12_000L;
+	private static final long CONNECT_TIMEOUT_MS = 14_000L;
+	private static final long SEND_LOG_INTERVAL_MS = 5_000L;
+	private static final long UPNP_RENEW_INTERVAL_MS = 45L * 60L * 1000L; // renew before 60-min lease expires
 
 	private final Map<UUID, PeerState> peers = new ConcurrentHashMap<>();
 	private final LanDiscovery lanDiscovery = new LanDiscovery();
@@ -50,6 +53,7 @@ public final class VoiceNetwork {
 	private volatile DatagramSocket socket;
 	private volatile Thread recvThread;
 	private volatile ScheduledExecutorService scheduler;
+	private volatile UpnpMapper.Mapping upnpMapping;
 
 	private volatile boolean active = false;
 	private volatile boolean isHost = false;
@@ -62,6 +66,12 @@ public final class VoiceNetwork {
 	private volatile String statusText = "idle";
 	private volatile InetSocketAddress publicAddr;
 	private volatile byte[] localLanIp = new byte[]{127, 0, 0, 1};
+	private volatile boolean symmetricNat = false;
+	private volatile boolean privateOrCgnat = false;
+	private volatile boolean upnpMapped = false;
+	private volatile long upnpLastRenewMs = 0L;
+	private volatile long joinStartedMs = 0L;
+	private volatile long lastSendErrorLogMs = 0L;
 
 	private volatile UUID selfUuid = UUID.randomUUID();
 	private volatile String selfName = "Player";
@@ -129,17 +139,37 @@ public final class VoiceNetwork {
 				this.joinPassHash = new byte[0];
 
 				this.localLanIp = StunClient.getLocalIpv4();
-				InetSocketAddress discovered = StunClient.discoverExternalAddress(socket);
+				String localIpStr = InetAddress.getByAddress(localLanIp).getHostAddress();
 				int localPort = socket.getLocalPort();
-				if (discovered != null) {
-					this.publicAddr = discovered;
-					this.currentRoomCode = RoomCode.encode(discovered, localLanIp, roomToken);
-					this.statusText = "hosting";
+
+				// Attempt automatic UPnP UDP port forwarding so remote peers can reach us behind standard NAT
+				this.upnpMapping = UpnpMapper.mapUdpPort(localPort, localIpStr);
+				this.upnpMapped = this.upnpMapping != null;
+				this.upnpLastRenewMs = this.upnpMapped ? System.currentTimeMillis() : 0L;
+
+				StunClient.NatInfo nat = StunClient.discoverNatInfo(socket);
+				this.symmetricNat = nat != null && nat.symmetricNat();
+				this.privateOrCgnat = nat != null && nat.privateOrCgnat();
+
+				if (nat != null && nat.publicAddr() != null) {
+					this.publicAddr = nat.publicAddr();
+					this.currentRoomCode = RoomCode.encode(nat.publicAddr(), localLanIp, roomToken);
+					if ((this.symmetricNat || this.privateOrCgnat) && !this.upnpMapped) {
+						this.statusText = "hosting_symmetric";
+					} else {
+						this.statusText = "hosting";
+					}
+					LOGGER.info("Hosting voice room '{}' on local {}:{} | public {}:{} | upnp={} | symmetric={} | cgnat={}",
+						safeName, localIpStr, localPort,
+						nat.publicAddr().getAddress().getHostAddress(), nat.publicAddr().getPort(),
+						this.upnpMapped, this.symmetricNat, this.privateOrCgnat);
 				} else {
 					InetSocketAddress lanFallback = new InetSocketAddress(InetAddress.getByAddress(localLanIp), localPort);
 					this.publicAddr = lanFallback;
 					this.currentRoomCode = RoomCode.encode(lanFallback, localLanIp, roomToken);
 					this.statusText = "hosting_lan";
+					LOGGER.warn("Hosting voice room '{}' in LAN-only mode on {}:{} (STUN failed, upnp={})",
+						safeName, localIpStr, localPort, this.upnpMapped);
 				}
 				VoiceConfig.get().roomCode = this.currentRoomCode;
 				VoiceConfig.get().roomName = safeName;
@@ -177,16 +207,35 @@ public final class VoiceNetwork {
 				this.joinPassHash = safePass.isEmpty() ? new byte[0] : hashPassword(this.roomToken, safePass);
 				this.currentPasswordProtected = !safePass.isEmpty();
 				this.localLanIp = StunClient.getLocalIpv4();
-				this.publicAddr = StunClient.discoverExternalAddress(socket);
+				StunClient.NatInfo nat = StunClient.discoverNatInfo(socket);
+				this.publicAddr = nat == null ? null : nat.publicAddr();
+				this.symmetricNat = nat != null && nat.symmetricNat();
+				this.privateOrCgnat = nat != null && nat.privateOrCgnat();
+				this.upnpMapped = false;
+				this.joinStartedMs = System.currentTimeMillis();
+
+				LOGGER.info("Joining voice room {} -> target public {} / lan {} (self symmetric={} cgnat={})",
+					this.currentRoomCode, decoded.publicAddr(), decoded.lanAddr(),
+					this.symmetricNat, this.privateOrCgnat);
 
 				VoiceConfig.get().roomCode = this.currentRoomCode;
 				VoiceConfig.save();
 				startLoops();
 
 				byte[] hello = buildHelloPacket();
-				sendRaw(hello, decoded.publicAddr());
-				if (!decoded.lanAddr().equals(decoded.publicAddr())) {
-					sendRaw(hello, decoded.lanAddr());
+				// Short initial burst (3 probes) improves NAT hole-punching reliability on high-latency links
+				for (int i = 0; i < 3 && active && peers.isEmpty(); i++) {
+					sendRaw(hello, decoded.publicAddr());
+					if (!decoded.lanAddr().equals(decoded.publicAddr())) {
+						sendRaw(hello, decoded.lanAddr());
+					}
+					if (i < 2) {
+						try {
+							Thread.sleep(350L);
+						} catch (InterruptedException ignored) {
+							break;
+						}
+					}
 				}
 			} catch (Exception e) {
 				LOGGER.warn("Failed to join voice room: {}", e.getMessage());
@@ -205,9 +254,13 @@ public final class VoiceNetwork {
 		try {
 			s = new DatagramSocket(null);
 			s.setReuseAddress(true);
-			s.bind(new InetSocketAddress(preferred));
-		} catch (SocketException busy) {
-			s = new DatagramSocket();
+			s.bind(new InetSocketAddress(InetAddress.getByAddress(new byte[]{0, 0, 0, 0}), preferred));
+		} catch (Exception busy) {
+			try {
+				s = new DatagramSocket(new InetSocketAddress(InetAddress.getByAddress(new byte[]{0, 0, 0, 0}), 0));
+			} catch (Exception fallback) {
+				s = new DatagramSocket();
+			}
 		}
 		s.setReceiveBufferSize(128 * 1024);
 		s.setSendBufferSize(128 * 1024);
@@ -246,8 +299,18 @@ public final class VoiceNetwork {
 			socket.close();
 			socket = null;
 		}
+		UpnpMapper.Mapping mappingToClose = this.upnpMapping;
+		this.upnpMapping = null;
+		this.upnpMapped = false;
+		if (mappingToClose != null) {
+			Thread unmapThread = new Thread(() -> UpnpMapper.unmap(mappingToClose), "SeezzVC-UpnpUnmap");
+			unmapThread.setDaemon(true);
+			unmapThread.start();
+		}
 		if ("hosting".equals(statusText) || "hosting_lan".equals(statusText)
+			|| "hosting_symmetric".equals(statusText)
 			|| "connected".equals(statusText) || "connecting".equals(statusText)
+			|| "timeout".equals(statusText) || "timeout_symmetric".equals(statusText)
 			|| "stun".equals(statusText)) {
 			statusText = "idle";
 		}
@@ -288,9 +351,24 @@ public final class VoiceNetwork {
 			if (peers.size() >= 2) {
 				broadcastPeerList();
 			}
+			// Periodically renew UPnP lease before it expires during long sessions
+			UpnpMapper.Mapping existing = this.upnpMapping;
+			if (existing != null && now - upnpLastRenewMs > UPNP_RENEW_INTERVAL_MS) {
+				upnpLastRenewMs = now;
+				Thread renew = new Thread(() -> {
+					UpnpMapper.Mapping renewed = UpnpMapper.mapUdpPort(existing.port(), existing.localIp());
+					if (renewed != null && active && isHost) {
+						this.upnpMapping = renewed;
+						this.upnpMapped = true;
+					}
+				}, "SeezzVC-UpnpRenew");
+				renew.setDaemon(true);
+				renew.start();
+			}
 		} else {
 			if (!peers.isEmpty()) {
 				statusText = "connected";
+				joinStartedMs = now;
 			} else if (!currentRoomCode.isEmpty() && !"wrong_password".equals(statusText)) {
 				RoomCode.Decoded decoded = RoomCode.decode(currentRoomCode);
 				if (decoded != null) {
@@ -300,7 +378,17 @@ public final class VoiceNetwork {
 						sendRaw(hello, decoded.lanAddr());
 					}
 				}
-				statusText = "connecting";
+				if (joinStartedMs > 0 && now - joinStartedMs > CONNECT_TIMEOUT_MS) {
+					String nextStatus = (symmetricNat || privateOrCgnat) ? "timeout_symmetric" : "timeout";
+					if (!nextStatus.equals(statusText)) {
+						statusText = nextStatus;
+						LOGGER.warn("Voice room connection timed out after {}s (status={}, target={}). Check host UPnP/firewall/CGNAT.",
+							(now - joinStartedMs) / 1000, nextStatus,
+							decoded == null ? "invalid" : decoded.publicAddr());
+					}
+				} else {
+					statusText = "connecting";
+				}
 			}
 		}
 	}
@@ -580,7 +668,12 @@ public final class VoiceNetwork {
 		if (s == null || s.isClosed() || target == null) return;
 		try {
 			s.send(new DatagramPacket(data, data.length, target));
-		} catch (Exception ignored) {
+		} catch (Exception e) {
+			long now = System.currentTimeMillis();
+			if (now - lastSendErrorLogMs > SEND_LOG_INTERVAL_MS) {
+				lastSendErrorLogMs = now;
+				LOGGER.warn("UDP send to {} failed: {}", target, e.getMessage());
+			}
 		}
 	}
 }

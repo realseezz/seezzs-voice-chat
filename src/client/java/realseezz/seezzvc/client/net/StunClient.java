@@ -14,10 +14,12 @@ import java.nio.ByteBuffer;
 import java.security.SecureRandom;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.Locale;
 
 /**
  * Minimal RFC 5389 STUN client that discovers the external mapped IPv4:port
- * directly on the active UDP voice socket (essential for UDP hole punching).
+ * directly on the active UDP voice socket (essential for UDP hole punching)
+ * and compares responses from multiple servers to detect Symmetric NAT.
  */
 public final class StunClient {
 	private static final Logger LOGGER = LoggerFactory.getLogger("seezz-voice-chat");
@@ -29,12 +31,15 @@ public final class StunClient {
 
 	private static final String[][] STUN_SERVERS = {
 		{"stun.l.google.com", "19302"},
-		{"stun1.l.google.com", "19302"},
 		{"stun.cloudflare.com", "3478"},
-		{"stun.stunprotocol.org", "3478"}
+		{"stun1.l.google.com", "19302"},
+		{"stun2.l.google.com", "19302"},
+		{"stun3.l.google.com", "19302"}
 	};
 
 	private static final SecureRandom RANDOM = new SecureRandom();
+
+	public record NatInfo(InetSocketAddress publicAddr, boolean symmetricNat, boolean privateOrCgnat) {}
 
 	private StunClient() {}
 
@@ -43,54 +48,120 @@ public final class StunClient {
 	 * Temporarily sets a short SO_TIMEOUT and restores the previous timeout.
 	 */
 	public static InetSocketAddress discoverExternalAddress(DatagramSocket socket) {
+		NatInfo info = discoverNatInfo(socket);
+		return info == null ? null : info.publicAddr();
+	}
+
+	/**
+	 * Queries up to two distinct STUN servers on the active UDP socket to determine
+	 * the external mapped address and whether the NAT is symmetric (port-varying).
+	 */
+	public static NatInfo discoverNatInfo(DatagramSocket socket) {
 		int prevTimeout = 0;
 		try {
 			prevTimeout = socket.getSoTimeout();
-			socket.setSoTimeout(1200);
+			socket.setSoTimeout(1800);
 		} catch (Exception ignored) {
 		}
 
 		try {
-			byte[] txId = new byte[12];
-			byte[] req = new byte[20];
-			byte[] resp = new byte[512];
+			InetSocketAddress first = null;
+			String firstHost = null;
+			boolean symmetric = false;
 
 			for (String[] server : STUN_SERVERS) {
-				try {
-					InetAddress addr = InetAddress.getByName(server[0]);
-					int port = Integer.parseInt(server[1]);
+				InetSocketAddress mapped = queryServer(socket, server[0], Integer.parseInt(server[1]));
+				if (mapped == null) continue;
 
-					RANDOM.nextBytes(txId);
-					ByteBuffer buf = ByteBuffer.wrap(req);
-					buf.putShort(BINDING_REQUEST);
-					buf.putShort((short) 0);
-					buf.putInt(MAGIC_COOKIE);
-					buf.put(txId);
-
-					DatagramPacket sendPkt = new DatagramPacket(req, req.length, addr, port);
-					socket.send(sendPkt);
-
-					long deadline = System.currentTimeMillis() + 1200;
-					while (System.currentTimeMillis() < deadline) {
-						DatagramPacket recvPkt = new DatagramPacket(resp, resp.length);
-						socket.receive(recvPkt);
-						InetSocketAddress mapped = parseBindingResponse(resp, recvPkt.getLength(), txId);
-						if (mapped != null) {
-							return mapped;
-						}
+				if (first == null) {
+					first = mapped;
+					firstHost = server[0];
+					LOGGER.info("STUN: External address via {}:{} -> {}:{}", server[0], server[1],
+						mapped.getAddress().getHostAddress(), mapped.getPort());
+				} else if (!server[0].equals(firstHost)) {
+					if (mapped.getPort() != first.getPort() || !mapped.getAddress().equals(first.getAddress())) {
+						symmetric = true;
+						LOGGER.warn("STUN: Symmetric NAT detected! {} -> {}:{}, {} -> {}:{}",
+							firstHost, first.getAddress().getHostAddress(), first.getPort(),
+							server[0], mapped.getAddress().getHostAddress(), mapped.getPort());
+					} else {
+						LOGGER.info("STUN: Consistent mapping across {} and {} (cone NAT).", firstHost, server[0]);
 					}
-				} catch (SocketTimeoutException ignored) {
-				} catch (Exception e) {
-					LOGGER.debug("STUN server {}:{} failed: {}", server[0], server[1], e.getMessage());
+					break;
 				}
 			}
-			return null;
+
+			if (first == null) {
+				LOGGER.warn("STUN: All STUN servers failed to respond.");
+				return null;
+			}
+			boolean priv = isPrivateOrCgnat(first.getAddress());
+			if (priv) {
+				LOGGER.warn("STUN: Discovered address {} is private/CGNAT (direct P2P unlikely).",
+					first.getAddress().getHostAddress());
+			}
+			return new NatInfo(first, symmetric, priv);
 		} finally {
 			try {
 				socket.setSoTimeout(prevTimeout);
 			} catch (Exception ignored) {
 			}
 		}
+	}
+
+	private static InetAddress resolveIpv4(String host) throws java.net.UnknownHostException {
+		InetAddress[] all = InetAddress.getAllByName(host);
+		for (InetAddress a : all) {
+			if (a instanceof Inet4Address) {
+				return a;
+			}
+		}
+		throw new java.net.UnknownHostException("No IPv4 address for " + host);
+	}
+
+	private static InetSocketAddress queryServer(DatagramSocket socket, String host, int port) {
+		try {
+			byte[] txId = new byte[12];
+			byte[] req = new byte[20];
+			byte[] resp = new byte[512];
+
+			InetAddress addr = resolveIpv4(host);
+			RANDOM.nextBytes(txId);
+			ByteBuffer buf = ByteBuffer.wrap(req);
+			buf.putShort(BINDING_REQUEST);
+			buf.putShort((short) 0);
+			buf.putInt(MAGIC_COOKIE);
+			buf.put(txId);
+
+			socket.send(new DatagramPacket(req, req.length, addr, port));
+
+			long deadline = System.currentTimeMillis() + 1800;
+			while (System.currentTimeMillis() < deadline) {
+				DatagramPacket recvPkt = new DatagramPacket(resp, resp.length);
+				socket.receive(recvPkt);
+				InetSocketAddress mapped = parseBindingResponse(resp, recvPkt.getLength(), txId);
+				if (mapped != null) {
+					return mapped;
+				}
+			}
+		} catch (SocketTimeoutException ignored) {
+			LOGGER.warn("STUN server {}:{} timed out", host, port);
+		} catch (Exception e) {
+			LOGGER.warn("STUN server {}:{} failed: {}", host, port, e.getMessage());
+		}
+		return null;
+	}
+
+	private static boolean isPrivateOrCgnat(InetAddress addr) {
+		byte[] b = addr.getAddress();
+		if (b.length != 4) return false;
+		int a = b[0] & 0xFF;
+		int c = b[1] & 0xFF;
+		// 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10 (CGNAT)
+		return a == 10
+			|| (a == 172 && c >= 16 && c <= 31)
+			|| (a == 192 && c == 168)
+			|| (a == 100 && c >= 64 && c <= 127);
 	}
 
 	private static InetSocketAddress parseBindingResponse(byte[] data, int length, byte[] expectedTxId) {
@@ -156,24 +227,38 @@ public final class StunClient {
 	}
 
 	/**
-	 * Finds the best local private IPv4 address for same-LAN direct connections.
+	 * Finds the best local private IPv4 address for same-LAN direct connections,
+	 * preferring physical adapters over virtual/VPN interfaces.
 	 */
 	public static byte[] getLocalIpv4() {
+		byte[] fallback = null;
 		try {
 			Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
 			while (ifaces.hasMoreElements()) {
 				NetworkInterface iface = ifaces.nextElement();
 				if (iface.isLoopback() || !iface.isUp() || iface.isVirtual()) continue;
+				String name = (iface.getName() + " " + iface.getDisplayName()).toLowerCase(Locale.ROOT);
+				boolean virtualOrVpn = name.contains("vbox") || name.contains("vmware") || name.contains("vmnet")
+					|| name.contains("docker") || name.contains("wsl") || name.contains("hyper-v")
+					|| name.contains("vethernet") || name.contains("tun") || name.contains("tap")
+					|| name.contains("wireguard") || name.contains("wg") || name.contains("tailscale")
+					|| name.contains("zerotier") || name.contains("radmin") || name.contains("hamachi")
+					|| name.contains("bluetooth");
 				Enumeration<InetAddress> addrs = iface.getInetAddresses();
 				while (addrs.hasMoreElements()) {
 					InetAddress addr = addrs.nextElement();
 					if (addr instanceof Inet4Address ipv4 && ipv4.isSiteLocalAddress()) {
-						return ipv4.getAddress();
+						if (!virtualOrVpn) {
+							return ipv4.getAddress();
+						}
+						if (fallback == null) {
+							fallback = ipv4.getAddress();
+						}
 					}
 				}
 			}
 		} catch (Exception ignored) {
 		}
-		return new byte[]{127, 0, 0, 1};
+		return fallback != null ? fallback : new byte[]{127, 0, 0, 1};
 	}
 }

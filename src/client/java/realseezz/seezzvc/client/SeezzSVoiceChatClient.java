@@ -18,7 +18,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import realseezz.seezzvc.client.audio.VoiceAudioEngine;
 import realseezz.seezzvc.client.config.VoiceConfig;
-import realseezz.seezzvc.client.gui.VoiceSettingsScreen;
+import realseezz.seezzvc.client.gui.VoiceHubScreen;
 import realseezz.seezzvc.client.net.PeerState;
 import realseezz.seezzvc.client.net.VoiceNetwork;
 
@@ -122,7 +122,7 @@ public class SeezzSVoiceChatClient implements ClientModInitializer {
 			VoiceConfig.save();
 		}
 		while (settingsKey.consumeClick()) {
-			mc.gui.setScreen(new VoiceSettingsScreen(mc.gui.screen(), network, audioEngine));
+			mc.gui.setScreen(new VoiceHubScreen(mc.gui.screen(), network, audioEngine));
 		}
 
 		audioEngine.setPttHeld(mc.gui.screen() == null && pttKey.isDown());

@@ -54,6 +54,10 @@ java {
 	targetCompatibility = JavaVersion.VERSION_25
 }
 
+base {
+	archivesName = "${project.name}-fabric-${project.minecraft_version}"
+}
+
 jar {
 	def projectName = project.name
 	inputs.property "projectName", projectName

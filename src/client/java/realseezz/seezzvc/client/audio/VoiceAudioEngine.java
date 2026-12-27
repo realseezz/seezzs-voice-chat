@@ -39,7 +39,8 @@ public final class VoiceAudioEngine {
 
 	private volatile String activeInputDevice = "";
 	private volatile String activeOutputDevice = "";
-	private volatile boolean reloadRequested = false;
+	private volatile boolean inputReloadRequested = false;
+	private volatile boolean outputReloadRequested = false;
 
 	private Thread captureThread;
 	private Thread playbackThread;
@@ -72,7 +73,16 @@ public final class VoiceAudioEngine {
 	}
 
 	public void requestDeviceReload() {
-		reloadRequested = true;
+		inputReloadRequested = true;
+		outputReloadRequested = true;
+	}
+
+	public void requestInputReload() {
+		inputReloadRequested = true;
+	}
+
+	public void requestOutputReload() {
+		outputReloadRequested = true;
 	}
 
 	public void setPttHeld(boolean held) {
@@ -131,7 +141,8 @@ public final class VoiceAudioEngine {
 				dsp.reset();
 				codec.resetEncoder();
 
-				while (running && !reloadRequested && activeInputDevice.equals(VoiceConfig.get().inputDevice)) {
+				inputReloadRequested = false;
+				while (running && !inputReloadRequested && activeInputDevice.equals(VoiceConfig.get().inputDevice)) {
 					int read = readFully(mic, rawBytes, 0, CAPTURE_BYTES);
 					if (read < CAPTURE_BYTES) {
 						continue;
@@ -177,7 +188,7 @@ public final class VoiceAudioEngine {
 					}
 				}
 			}
-			reloadRequested = false;
+			inputReloadRequested = false;
 		}
 	}
 
@@ -207,10 +218,8 @@ public final class VoiceAudioEngine {
 				long nextFrameNs = System.nanoTime();
 				final long framePeriodNs = 20_000_000L; // 20 ms
 
-				while (running && !activeOutputDevice.equals(VoiceConfig.get().outputDevice)) {
-					break;
-				}
-				while (running && activeOutputDevice.equals(VoiceConfig.get().outputDevice)) {
+				outputReloadRequested = false;
+				while (running && !outputReloadRequested && activeOutputDevice.equals(VoiceConfig.get().outputDevice)) {
 					cfg = VoiceConfig.get();
 					for (int i = 0; i < FRAME_SAMPLES; i++) {
 						mixLeft[i] = 0.0f;
@@ -343,6 +352,7 @@ public final class VoiceAudioEngine {
 					}
 				}
 			}
+			outputReloadRequested = false;
 		}
 	}
 
